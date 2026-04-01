@@ -1,0 +1,324 @@
+-- silver layer--
+
+create schema silver;
+
+create or replace table silver_customer(
+customer_id varchar primary key,
+customer_name varchar,
+email varchar,
+phone_number number,
+gender varchar,
+age number,
+city varchar,
+state varchar,
+loyalty_tier varchar,
+signup_date date,
+status varchar
+);
+
+create or replace table silver_product(
+product_id varchar primary key,
+product_name varchar,
+category varchar,
+sub_category varchar,
+brand varchar,
+cost_price number,
+selling_price float,
+status varchar);
+
+create or replace table silver_inventory(
+store_id varchar,
+product_id varchar,
+available_qty number,
+reorder_level number,
+last_restock_date timestamp_ntz,
+foreign key (product_id) references bronze.product (product_id)
+);
+
+create or replace table silver_sales(
+txn_id varchar primary key,
+customer_id varchar,
+store_id varchar,
+product_id varchar,
+txn_timestamp timestamp_ntz,
+channel varchar,
+payment_mode varchar,
+quantity number,
+unit_price number,
+discount_amount float,
+total_amount number(10,2),
+is_return varchar,
+is_flagged varchar,
+foreign key (product_id) references bronze.product (product_id),
+foreign key (customer_id) references bronze.customer (customer_id)
+);
+
+
+
+create or replace procedure sp_cutomer()
+returns string
+language sql
+as
+$$
+begin
+merge into silver_customer t
+using ( select INITCAP(TRIM(customer_id)) as customer_id ,
+INITCAP(TRIM(customer_name)) as customer_name,
+case when email like '%@%.%' then lower(trim(email))
+else 'Unknown'
+end as email,
+TRY_TO_NUMBER(phone_number)as phone_number,
+gender,
+try_to_number(age) as age ,
+case when city in ('Chennaiiii','chennai','Chennai') then 'Chennai'
+when city in('Bengaluru','bangalore') then 'Bengaluru'
+else INITCAP(TRIM(CITY))
+end as city,
+UPPER(state) as state,
+INITCAP(loyalty_tier) as loyalty_tier,
+TRY_TO_DATE(signup_date, 'DD-MM-YYYY') as signup_date,
+case when status in ('ACTIVE','ACTIVEEE','ACTUVEEE') then 'Active'
+else 'Unknown'
+end as status
+ FROM (
+        SELECT *,
+               ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY signup_date DESC) rn
+        FROM bronze.customer
+    )
+    WHERE rn = 1
+    AND customer_id IS NOT NULL
+) s
+ON t.customer_id = s.customer_id 
+
+WHEN MATCHED AND (
+       t.customer_name <> s.customer_name
+    OR t.email <> s.email
+    OR t.phone_number <> s.phone_number
+)
+THEN UPDATE SET
+    t.customer_name = s.customer_name,
+    t.email = s.email,
+    t.phone_number = s.phone_number,
+    t.city = s.city,
+    t.state = s.state,
+    t.loyalty_tier = s.loyalty_tier,
+    t.signup_date = s.signup_date,
+    t.status = s.status
+
+WHEN NOT MATCHED THEN
+INSERT VALUES (
+    s.customer_id, s.customer_name, s.email, s.phone_number,
+    s.gender, s.age, s.city, s.state,
+    s.loyalty_tier, s.signup_date, s.status
+);
+
+RETURN 'Customers MERGE completed';
+
+END;
+$$;
+
+call sp_cutomer();
+
+select * from silver_customer;
+
+CREATE OR REPLACE PROCEDURE SP_MERGE_PRODUCTS()
+RETURNS STRING
+LANGUAGE SQL
+AS
+$$
+BEGIN
+
+MERGE INTO silver_product t
+USING (
+    SELECT
+        product_id,
+        TRIM(product_name) AS product_name,
+        INITCAP(category) AS category,
+        INITCAP(sub_category) AS sub_category,
+        brand,
+        abs(cost_price) as cost_price,
+        abs(selling_price) as selling_price,
+        case when UPPER(TRIM(status))in('ACTIVEE','ACTIVE') THEN 'Active'
+        else'Unknown'
+        end as status
+    FROM (
+        SELECT *,
+               ROW_NUMBER() OVER (PARTITION BY product_id ORDER BY product_id) rn
+        FROM bronze.PRODUCT
+    )
+    WHERE rn = 1
+) s
+ON t.product_id = s.product_id
+
+WHEN MATCHED AND (
+       t.product_name <> s.product_name
+    OR t.selling_price <> s.selling_price
+)
+THEN UPDATE SET
+    t.product_name = s.product_name,
+    t.category = s.category,
+    t.sub_category = s.sub_category,
+    t.brand = s.brand,
+    t.cost_price = s.cost_price,
+    t.selling_price = s.selling_price,
+    t.status = s.status
+
+WHEN NOT MATCHED THEN
+INSERT VALUES (
+    s.product_id, s.product_name, s.category, s.sub_category,
+    s.brand, s.cost_price, s.selling_price, s.status
+);
+
+RETURN 'Products MERGE completed';
+
+END;
+$$;
+
+call SP_MERGE_PRODUCTS();
+
+select * from silver_product;
+
+CREATE OR REPLACE PROCEDURE SP_MERGE_INVENTORY()
+RETURNS STRING
+LANGUAGE SQL
+AS
+$$
+BEGIN
+
+MERGE INTO SILVER_INVENTORY t
+USING (
+    SELECT
+        store_id,
+        product_id,
+        abs(NVL(available_qty,0)) AS available_qty,
+        abs(NVL(reorder_level,0)) AS reorder_level,
+        TRY_TO_DATE(last_restock_date, 'DD-MM-YYYY') AS last_restock_date
+    FROM (
+        SELECT *,
+               ROW_NUMBER() OVER (PARTITION BY store_id, product_id ORDER BY last_restock_date DESC) rn
+        FROM BRONZE.INVENTORY
+    )
+    WHERE rn = 1
+) s
+ON t.store_id = s.store_id AND t.product_id = s.product_id
+
+WHEN MATCHED AND (
+       t.available_qty <> s.available_qty
+    OR t.reorder_level <> s.reorder_level
+)
+THEN UPDATE SET
+    t.available_qty = s.available_qty,
+    t.reorder_level = s.reorder_level,
+    t.last_restock_date = s.last_restock_date
+
+WHEN NOT MATCHED THEN
+INSERT VALUES (
+    s.store_id, s.product_id,
+    s.available_qty, s.reorder_level,
+    s.last_restock_date
+);
+
+RETURN 'Inventory MERGE completed';
+
+END;
+$$;
+
+CALL SP_MERGE_INVENTORY();
+
+SELECT * FROM SILVER_INVENTORY;
+
+CREATE OR REPLACE PROCEDURE SP_MERGE_SALES()
+RETURNS STRING
+LANGUAGE SQL
+AS
+$$
+BEGIN
+
+MERGE INTO silver_SALES t
+USING (
+    SELECT
+        txn_id,
+        customer_id,
+        store_id,
+        product_id,
+        try_to_timestamp_ntz(txn_timestamp) as txn_timestamp,
+        UPPER(channel) AS channel,
+        UPPER(payment_mode) AS payment_mode,
+        abs(NVL(quantity,0)) AS quantity,
+        abs(NVL(unit_price,0)) AS unit_price,
+        NVL(discount_amount,0) AS discount_amount,
+        abs(NVL(total_amount,0)) AS total_amount,
+        case when is_return in('Y','Z') then 'True' 
+        else 'False'
+        end AS is_return,
+        is_flagged
+    FROM (
+        SELECT *,
+               ROW_NUMBER() OVER (PARTITION BY txn_id ORDER BY txn_timestamp DESC) rn
+        FROM bronze.SALES
+    )
+    WHERE rn = 1
+    AND txn_id IS NOT NULL
+) s
+ON t.txn_id = s.txn_id
+
+WHEN MATCHED AND (
+       t.total_amount <> s.total_amount
+    OR t.discount_amount <> s.discount_amount
+    OR t.quantity <> s.quantity
+)
+THEN UPDATE SET
+    t.total_amount = s.total_amount,
+    t.discount_amount = s.discount_amount,
+    t.quantity = s.quantity,
+    t.txn_timestamp = s.txn_timestamp,
+    t.is_return = s.is_return,
+    t.is_flagged = s.is_flagged
+
+WHEN NOT MATCHED THEN
+INSERT VALUES (
+    s.txn_id, s.customer_id, s.store_id, s.product_id,
+    s.txn_timestamp, s.channel, s.payment_mode,
+    s.quantity, s.unit_price, s.discount_amount,
+    s.total_amount, s.is_return, s.is_flagged
+);
+
+RETURN 'Sales MERGE completed';
+
+END;
+$$;
+
+call SP_MERGE_SALES();
+
+select * from silver_sales;
+
+select try_to_timestamp_ntz(txn_timestamp) as date from bronze.sales;
+
+create or replace task tsk_customer
+WAREHOUSE = COMPUTE_WH
+SCHEDULE = '10 MINUTEs'
+WHEN SYSTEM$STREAM_HAS_DATA('bronze.customer_stream')
+AS
+call sp_cutomer();
+
+create or replace task tsk_inventory
+WAREHOUSE = COMPUTE_WH
+SCHEDULE = '10 MINUTEs'
+WHEN SYSTEM$STREAM_HAS_DATA('bronze.inventory_stream')
+AS
+CALL SP_MERGE_INVENTORY();
+
+create or replace task tsk_product
+WAREHOUSE = COMPUTE_WH
+SCHEDULE = '10 MINUTEs'
+WHEN SYSTEM$STREAM_HAS_DATA('bronze.product_stream')
+AS
+call SP_MERGE_PRODUCTS();
+
+
+create or replace task tsk_product
+WAREHOUSE = COMPUTE_WH
+SCHEDULE = '10 MINUTEs'
+WHEN SYSTEM$STREAM_HAS_DATA('bronze.product_stream')
+AS
+call SP_MERGE_SALES();
